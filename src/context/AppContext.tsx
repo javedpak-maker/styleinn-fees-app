@@ -1,5 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import type { User } from '@supabase/supabase-js';
+import { onAuthStateChanged, signOut as firebaseSignOut, type User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDocs,
+  query,
+  setDoc,
+  where,
+} from 'firebase/firestore';
 import type {
   AccessMode,
   BackupSnapshot,
@@ -15,7 +24,7 @@ import {
   DEMO_STUDENTS,
   DEMO_VOUCHERS,
 } from '../lib/demoData';
-import { isSupabaseConfigured, SUPER_ADMIN_EMAIL, supabase } from '../lib/supabase';
+import { auth, db, isFirebaseConfigured, SUPER_ADMIN_EMAIL } from '../lib/firebase';
 import { cacheTenantData, loadCachedTenantData, queueOfflineMutation } from '../lib/offlineDb';
 import { generateUUID, getTodayISO, getVoucherPending } from '../lib/format';
 import { useOfflineSync } from '../hooks/useOfflineSync';
@@ -114,7 +123,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localStorage.setItem(DEMO_FLAG_KEY, 'true');
       return true;
     }
-    return localStorage.getItem(DEMO_FLAG_KEY) === 'true' || !isSupabaseConfigured;
+    return localStorage.getItem(DEMO_FLAG_KEY) === 'true' || !isFirebaseConfigured;
   });
 
   const [accessMode, setAccessMode] = useState<AccessMode>('owner');
@@ -134,7 +143,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
   );
 
-  // Persist demo state whenever changed
   useEffect(() => {
     if (isDemoMode && school) {
       const state: DemoState = { school, classes, students, vouchers };
@@ -142,7 +150,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [isDemoMode, school, classes, students, vouchers]);
 
-  // Listen to URL ?demo=true
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('demo') === 'true' && !isDemoMode) {
@@ -151,18 +158,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [isDemoMode]);
 
-  // Initialize Supabase Auth session
+  // Initialize StyleInn Firebase Auth listener
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) {
+    if (!isFirebaseConfigured || !auth) {
       setAuthLoading(false);
       return;
     }
 
-    let mounted = true;
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      setUser(data.session?.user ?? null);
-      if (data.session?.user) {
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      setUser(fbUser);
+      if (fbUser) {
         const params = new URLSearchParams(window.location.search);
         if (params.get('demo') !== 'true') {
           setIsDemoMode(false);
@@ -172,22 +177,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAuthLoading(false);
     });
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (!mounted) return;
-      setUser(session?.user ?? null);
-      if (session?.user) {
-        setIsDemoMode(false);
-        localStorage.removeItem(DEMO_FLAG_KEY);
-      }
-    });
-
-    return () => {
-      mounted = false;
-      sub.subscription.unsubscribe();
-    };
+    return () => unsubscribe();
   }, []);
 
-  // Load Tenant Data (Demo or Supabase + Offline Dexie fallback)
+  // Load Tenant Data from StyleInn Firestore (with Dexie offline fallback)
   const loadTenantData = useCallback(async () => {
     if (isDemoMode) {
       const demo = loadDemoState();
@@ -198,7 +191,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    if (!user || !supabase) {
+    if (!user || !db) {
       setSchool(null);
       setClasses([]);
       setStudents([]);
@@ -208,15 +201,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setDataLoading(true);
     try {
-      const { data: schoolRow, error: schoolErr } = await supabase
-        .from('schools')
-        .select('*')
-        .eq('owner_user_id', user.id)
-        .maybeSingle();
+      // Find school by owner_user_id first, then fallback by owner_email
+      let schoolSnap = await getDocs(
+        query(collection(db, 'schools'), where('owner_user_id', '==', user.uid))
+      );
 
-      if (schoolErr) throw schoolErr;
+      if (schoolSnap.empty && user.email) {
+        schoolSnap = await getDocs(
+          query(collection(db, 'schools'), where('owner_email', '==', user.email.toLowerCase()))
+        );
+      }
 
-      if (!schoolRow) {
+      if (schoolSnap.empty) {
         setSchool(null);
         setClasses([]);
         setStudents([]);
@@ -224,20 +220,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
-      const [clsRes, stdRes, vchRes] = await Promise.all([
-        supabase.from('classes').select('*').eq('school_id', schoolRow.id).order('name'),
-        supabase.from('students').select('*').eq('school_id', schoolRow.id).order('roll_number'),
-        supabase
-          .from('fee_vouchers')
-          .select('*')
-          .eq('school_id', schoolRow.id)
-          .order('created_at', { ascending: false }),
+      const schoolDoc = schoolSnap.docs[0];
+      const loadedSchool = { ...(schoolDoc.data() as School), id: schoolDoc.id };
+
+      const [clsSnap, stdSnap, vchSnap] = await Promise.all([
+        getDocs(query(collection(db, 'classes'), where('school_id', '==', loadedSchool.id))),
+        getDocs(query(collection(db, 'students'), where('school_id', '==', loadedSchool.id))),
+        getDocs(query(collection(db, 'fee_vouchers'), where('school_id', '==', loadedSchool.id))),
       ]);
 
-      const loadedSchool = schoolRow as School;
-      const loadedClasses = (clsRes.data || []) as ClassBatch[];
-      const loadedStudents = (stdRes.data || []) as Student[];
-      const loadedVouchers = (vchRes.data || []) as FeeVoucher[];
+      const loadedClasses = clsSnap.docs
+        .map((d) => ({ ...(d.data() as ClassBatch), id: d.id }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+
+      const loadedStudents = stdSnap.docs
+        .map((d) => ({ ...(d.data() as Student), id: d.id }))
+        .sort((a, b) => a.roll_number.localeCompare(b.roll_number));
+
+      const loadedVouchers = vchSnap.docs
+        .map((d) => ({ ...(d.data() as FeeVoucher), id: d.id }))
+        .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
 
       setSchool(loadedSchool);
       setClasses(loadedClasses);
@@ -251,7 +253,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         vouchers: loadedVouchers,
       });
     } catch {
-      // Offline fallback from Dexie
       if (school?.id) {
         const cached = await loadCachedTenantData(school.id);
         if (cached.school) setSchool(cached.school);
@@ -266,7 +267,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     void loadTenantData();
-  }, [isDemoMode, user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isDemoMode, user?.uid]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const enterDemoMode = useCallback(() => {
     localStorage.setItem(DEMO_FLAG_KEY, 'true');
@@ -292,8 +293,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       exitDemoMode();
       return;
     }
-    if (supabase) {
-      await supabase.auth.signOut();
+    if (auth) {
+      await firebaseSignOut(auth);
     }
     setUser(null);
     setSchool(null);
@@ -335,7 +336,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [verifyOwnerPin, pendingUnlockCallback]
   );
 
-  // Sync helper
   const persistChange = useCallback(
     async (
       table: 'schools' | 'classes' | 'students' | 'fee_vouchers',
@@ -343,24 +343,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       recordId: string,
       payload?: Record<string, unknown>
     ) => {
-      if (isDemoMode || !supabase) return;
+      if (isDemoMode || !db) return;
       if (!navigator.onLine) {
         await queueOfflineMutation({ table, action, recordId, payload });
         await refreshQueueCount();
         return;
       }
-      if (action === 'upsert' && payload) {
-        const { error } = await supabase.from(table).upsert(payload, { onConflict: 'id' });
-        if (error) {
-          await queueOfflineMutation({ table, action, recordId, payload });
-          await refreshQueueCount();
+      try {
+        if (action === 'upsert' && payload) {
+          await setDoc(doc(db, table, recordId), payload, { merge: true });
+        } else if (action === 'delete') {
+          await deleteDoc(doc(db, table, recordId));
         }
-      } else if (action === 'delete') {
-        const { error } = await supabase.from(table).delete().eq('id', recordId);
-        if (error) {
-          await queueOfflineMutation({ table, action, recordId });
-          await refreshQueueCount();
-        }
+      } catch {
+        await queueOfflineMutation({ table, action, recordId, payload });
+        await refreshQueueCount();
       }
     },
     [isDemoMode, refreshQueueCount]
@@ -371,7 +368,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!school) return;
       const updated: School = { ...school, ...patch };
       setSchool(updated);
-      await persistChange('schools', 'upsert', updated.id, updated as unknown as Record<string, unknown>);
+      await persistChange(
+        'schools',
+        'upsert',
+        updated.id,
+        updated as unknown as Record<string, unknown>
+      );
     },
     [school, persistChange]
   );
@@ -392,7 +394,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setClasses((prev) =>
         existing ? prev.map((c) => (c.id === record.id ? record : c)) : [...prev, record]
       );
-      await persistChange('classes', 'upsert', record.id, record as unknown as Record<string, unknown>);
+      await persistChange(
+        'classes',
+        'upsert',
+        record.id,
+        record as unknown as Record<string, unknown>
+      );
     },
     [school, classes, persistChange]
   );
@@ -430,7 +437,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setStudents((prev) =>
         existing ? prev.map((s) => (s.id === record.id ? record : s)) : [record, ...prev]
       );
-      await persistChange('students', 'upsert', record.id, record as unknown as Record<string, unknown>);
+      await persistChange(
+        'students',
+        'upsert',
+        record.id,
+        record as unknown as Record<string, unknown>
+      );
       return record;
     },
     [school, students, persistChange]
@@ -438,11 +450,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteStudent = useCallback(
     async (id: string) => {
+      const studentVouchers = vouchers.filter((v) => v.student_id === id);
       setStudents((prev) => prev.filter((s) => s.id !== id));
       setVouchers((prev) => prev.filter((v) => v.student_id !== id));
       await persistChange('students', 'delete', id);
+      for (const v of studentVouchers) {
+        await persistChange('fee_vouchers', 'delete', v.id);
+      }
     },
-    [persistChange]
+    [vouchers, persistChange]
   );
 
   const createSingleVoucher = useCallback(
@@ -496,7 +512,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           continue;
         }
 
-        // Calculate unpaid previous arrears across prior vouchers for this student
         const studentPriorVouchers = vouchers.filter((v) => v.student_id === st.id);
         const previousArrears = studentPriorVouchers.reduce(
           (sum, v) => sum + getVoucherPending(v),
@@ -627,7 +642,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setStudents(restoredStudents);
       setVouchers(restoredVouchers);
 
-      if (!isDemoMode && supabase) {
+      if (!isDemoMode && db) {
         await persistChange(
           'schools',
           'upsert',

@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+} from 'firebase/auth';
+import {
   Eye,
   EyeOff,
   GraduationCap,
@@ -10,7 +15,7 @@ import {
   CheckCircle2,
   ArrowLeft,
 } from 'lucide-react';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { auth, googleProvider, isFirebaseConfigured } from '../lib/firebase';
 import { useApp } from '../context/AppContext';
 import { useToast } from '../context/ToastContext';
 
@@ -32,10 +37,10 @@ export const LoginPage: React.FC = () => {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isSupabaseConfigured || !supabase) {
+    if (!isFirebaseConfigured || !auth) {
       addToast({
         type: 'warning',
-        title: 'Supabase Not Configured',
+        title: 'StyleInn Database Not Configured',
         description: 'Launching Live Demo Mode so you can explore the full system immediately.',
       });
       enterDemoMode();
@@ -45,11 +50,7 @@ export const LoginPage: React.FC = () => {
 
     setLoading(true);
     try {
-      const { error } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
-      });
-      if (error) throw error;
+      await signInWithEmailAndPassword(auth, email.trim(), password);
       addToast({
         type: 'success',
         title: 'Welcome back!',
@@ -67,6 +68,24 @@ export const LoginPage: React.FC = () => {
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    if (!isFirebaseConfigured || !auth) return;
+    setLoading(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      addToast({ type: 'success', title: 'Signed in with Google' });
+      navigate('/');
+    } catch (err) {
+      addToast({
+        type: 'error',
+        title: 'Google sign-in failed',
+        description: err instanceof Error ? err.message : 'Please try again.',
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetEmail = (resetEmail || email).trim();
@@ -75,21 +94,21 @@ export const LoginPage: React.FC = () => {
       return;
     }
 
-    if (!isSupabaseConfigured || !supabase) {
+    if (!isFirebaseConfigured || !auth) {
       addToast({
         type: 'info',
         title: 'Demo Environment',
-        description: 'Connect Supabase in .env to send live password reset emails.',
+        description: 'Connect StyleInn Firebase database to send password reset emails.',
       });
       return;
     }
 
     setResetLoading(true);
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(targetEmail, {
-        redirectTo: `${window.location.origin}/reset-password`,
+      await sendPasswordResetEmail(auth, targetEmail, {
+        url: `${window.location.origin}/reset-password`,
+        handleCodeInApp: false,
       });
-      if (error) throw error;
       setResetSent(true);
       addToast({
         type: 'success',
@@ -120,7 +139,6 @@ export const LoginPage: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#FAF8F5] flex flex-col justify-center px-4 py-10">
       <div className="mx-auto w-full max-w-md">
-        {/* Editorial Brand Header */}
         <div className="text-center mb-7">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#0F766E] text-white shadow-editorial">
             <GraduationCap className="h-7 w-7" />
@@ -129,11 +147,11 @@ export const LoginPage: React.FC = () => {
             StyleInn Fees
           </h1>
           <p className="mt-1.5 text-sm text-[#5B616A]">
-            Multi-Tenant School & Academy Fee Manager • <span className="font-medium text-[#141619]">styleinn.co.uk</span>
+            Multi-Tenant School & Academy Fee Manager •{' '}
+            <span className="font-medium text-[#141619]">styleinn.co.uk</span>
           </p>
         </div>
 
-        {/* Main Card */}
         <div className="rounded-2xl border border-[#E7E2DA] bg-white p-6 sm:p-7 shadow-editorial">
           {!showForgotForm ? (
             <>
@@ -142,7 +160,7 @@ export const LoginPage: React.FC = () => {
                   Academy Portal Login
                 </h2>
                 <p className="text-xs text-[#5B616A] mt-0.5">
-                  Sign in with your school credentials provided by Style Inn.
+                  Sign in with your StyleInn account credentials.
                 </p>
               </div>
 
@@ -184,7 +202,6 @@ export const LoginPage: React.FC = () => {
                     </button>
                   </div>
 
-                  {/* Forgot Password Link right below password field */}
                   <div className="mt-2 flex justify-end">
                     <button
                       type="button"
@@ -208,10 +225,18 @@ export const LoginPage: React.FC = () => {
                   <LogIn className="h-4 w-4" />
                   {loading ? 'Signing In…' : 'Sign In to Dashboard'}
                 </button>
+
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleGoogleSignIn()}
+                  className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl border border-[#E7E2DA] bg-white text-xs font-semibold text-[#141619] hover:bg-[#FAF8F5] disabled:opacity-60"
+                >
+                  Continue with Google (Admin / Owner)
+                </button>
               </form>
             </>
           ) : (
-            /* Inline Forgot Password Reset Form */
             <div>
               <button
                 type="button"
@@ -273,7 +298,6 @@ export const LoginPage: React.FC = () => {
             </div>
           )}
 
-          {/* Divider + Prominent Live Demo CTA */}
           <div className="my-6 flex items-center gap-3">
             <div className="h-px flex-1 bg-[#E7E2DA]" />
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[#5B616A]">
@@ -296,7 +320,7 @@ export const LoginPage: React.FC = () => {
         </div>
 
         <p className="mt-6 text-center text-xs text-[#5B616A]">
-          © {new Date().getFullYear()} Style Inn • Built for Pakistani Schools & Academies
+          © {new Date().getFullYear()} Style Inn • Powered by StyleInn Cloud Database
         </p>
       </div>
     </div>

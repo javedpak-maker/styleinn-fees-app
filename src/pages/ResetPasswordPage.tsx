@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { confirmPasswordReset, updatePassword } from 'firebase/auth';
 import { Eye, EyeOff, GraduationCap, KeyRound, CheckCircle2 } from 'lucide-react';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { auth, isFirebaseConfigured } from '../lib/firebase';
 import { useToast } from '../context/ToastContext';
 
 export const ResetPasswordPage: React.FC = () => {
   const { addToast } = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const oobCode = searchParams.get('oobCode');
 
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -33,20 +36,23 @@ export const ResetPasswordPage: React.FC = () => {
       return;
     }
 
-    if (!isSupabaseConfigured || !supabase) {
-      addToast({
-        type: 'info',
-        title: 'Demo Mode',
-        description: 'Connect Supabase credentials to update passwords.',
-      });
+    if (!isFirebaseConfigured || !auth) {
       navigate('/login');
       return;
     }
 
     setLoading(true);
     try {
-      const { error } = await supabase.auth.updateUser({ password });
-      if (error) throw error;
+      if (oobCode) {
+        await confirmPasswordReset(auth, oobCode, password);
+      } else if (auth.currentUser) {
+        await updatePassword(auth.currentUser, password);
+      } else {
+        throw new Error(
+          'Missing password reset code. Please open the reset link sent to your email.'
+        );
+      }
+
       setDone(true);
       addToast({
         type: 'success',

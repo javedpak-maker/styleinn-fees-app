@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { sendPasswordResetEmail } from 'firebase/auth';
+import { collection, doc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
 import {
   Building2,
   Plus,
@@ -14,11 +16,12 @@ import {
 } from 'lucide-react';
 import {
   APP_PUBLIC_URL,
-  createTempProvisioningClient,
-  isSupabaseConfigured,
+  auth,
+  createSchoolClientAccount,
+  db,
+  isFirebaseConfigured,
   SUPER_ADMIN_EMAIL,
-  supabase,
-} from '../lib/supabase';
+} from '../lib/firebase';
 import type { School } from '../types';
 import { DEMO_SUPER_ADMIN_SCHOOLS } from '../lib/demoData';
 import { buildWhatsAppUrl, generateStrongPassword, generateUUID } from '../lib/format';
@@ -61,24 +64,23 @@ export const SuperAdminPage: React.FC = () => {
 
   useEffect(() => {
     const loadSchools = async () => {
-      if (isDemoMode || !isSupabaseConfigured || !supabase) {
+      if (isDemoMode || !isFirebaseConfigured || !db) {
         setSchools(DEMO_SUPER_ADMIN_SCHOOLS);
         setLoading(false);
         return;
       }
       setLoading(true);
       try {
-        const { data, error } = await supabase
-          .from('schools')
-          .select('*')
-          .order('created_at', { ascending: false });
-        if (error) throw error;
-        setSchools((data || []) as School[]);
+        const snap = await getDocs(collection(db, 'schools'));
+        const rows = snap.docs
+          .map((d) => ({ ...(d.data() as School), id: d.id }))
+          .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+        setSchools(rows);
       } catch (err) {
         addToast({
           type: 'error',
           title: 'Failed to load schools',
-          description: err instanceof Error ? err.message : 'Check RLS or admin email.',
+          description: err instanceof Error ? err.message : 'Check Firestore rules or admin email.',
         });
       } finally {
         setLoading(false);
@@ -133,7 +135,7 @@ export const SuperAdminPage: React.FC = () => {
     try {
       let createdSchool: School;
 
-      if (isDemoMode || !isSupabaseConfigured || !supabase) {
+      if (isDemoMode || !isFirebaseConfigured || !db) {
         createdSchool = {
           id: generateUUID(),
           owner_user_id: generateUUID(),
@@ -142,7 +144,8 @@ export const SuperAdminPage: React.FC = () => {
           phone: phone.trim(),
           address: city.trim(),
           city: city.trim(),
-          owner_email: clientEmail.trim(),
+          owner_email: clientEmail.trim().toLowerCase(),
+          logo_url: '',
           bank_payment_note:
             'Pay via Cash at Reception, JazzCash/EasyPaisa, or Bank Transfer. Share receipt screenshot on WhatsApp.',
           owner_pin: '1234',
@@ -150,46 +153,34 @@ export const SuperAdminPage: React.FC = () => {
           created_at: new Date().toISOString(),
         };
       } else {
-        // ZERO-LOGOUT PROVISIONING: secondary temporary Supabase client with persistSession: false
-        const tempClient = createTempProvisioningClient();
-        const { data: signUpData, error: signUpErr } = await tempClient.auth.signUp({
-          email: clientEmail.trim(),
-          password: clientPassword,
-          options: {
-            data: {
-              school_name: name.trim(),
-              principal_name: principalName.trim(),
-            },
-          },
-        });
-
-        if (signUpErr) throw signUpErr;
-        const newUserId = signUpData.user?.id;
-        if (!newUserId) {
-          throw new Error('Auth user created but user ID was not returned.');
+        // ZERO-LOGOUT PROVISIONING via isolated secondary Firebase Auth app instance
+        const { uid, error: authErr } = await createSchoolClientAccount(
+          clientEmail.trim(),
+          clientPassword
+        );
+        if (authErr || !uid) {
+          throw new Error(authErr || 'Unable to create Firebase Auth client user.');
         }
 
-        const newRow = {
-          owner_user_id: newUserId,
+        const schoolId = generateUUID();
+        createdSchool = {
+          id: schoolId,
+          owner_user_id: uid,
+          owner_email: clientEmail.trim().toLowerCase(),
           name: name.trim(),
           principal_name: principalName.trim(),
           phone: phone.trim(),
           address: city.trim(),
           city: city.trim(),
+          logo_url: '',
           bank_payment_note:
             'Pay via Cash at Reception, JazzCash/EasyPaisa, or Bank Transfer. Share receipt screenshot on WhatsApp.',
           owner_pin: '1234',
           is_active: isActive,
+          created_at: new Date().toISOString(),
         };
 
-        const { data: inserted, error: insertErr } = await supabase
-          .from('schools')
-          .insert(newRow)
-          .select('*')
-          .single();
-
-        if (insertErr) throw insertErr;
-        createdSchool = { ...(inserted as School), owner_email: clientEmail.trim() };
+        await setDoc(doc(db, 'schools', schoolId), createdSchool);
       }
 
       setSchools((prev) => [createdSchool, ...prev]);
@@ -197,7 +188,7 @@ export const SuperAdminPage: React.FC = () => {
         schoolName: createdSchool.name,
         principalName: createdSchool.principal_name,
         phone: createdSchool.phone,
-        email: clientEmail.trim(),
+        email: clientEmail.trim().toLowerCase(),
         password: clientPassword,
         appUrl: APP_PUBLIC_URL.replace(/^https?:\/\//, ''),
       });
@@ -205,7 +196,7 @@ export const SuperAdminPage: React.FC = () => {
       addToast({
         type: 'success',
         title: 'School Client Provisioned!',
-        description: `${createdSchool.name} is ready. You remained logged in as Super Admin.`,
+        description: `${createdSchool.name} is saved in StyleInn Database. You stayed logged in as Super Admin.`,
       });
     } catch (err) {
       addToast({
@@ -223,13 +214,15 @@ export const SuperAdminPage: React.FC = () => {
     setSchools((prev) =>
       prev.map((s) => (s.id === target.id ? { ...s, is_active: nextState } : s))
     );
-    if (!isDemoMode && isSupabaseConfigured && supabase) {
-      const { error } = await supabase
-        .from('schools')
-        .update({ is_active: nextState })
-        .eq('id', target.id);
-      if (error) {
-        addToast({ type: 'error', title: 'Update Failed', description: error.message });
+    if (!isDemoMode && isFirebaseConfigured && db) {
+      try {
+        await updateDoc(doc(db, 'schools', target.id), { is_active: nextState });
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: 'Update Failed',
+          description: err instanceof Error ? err.message : 'Could not update status.',
+        });
         return;
       }
     }
@@ -247,7 +240,7 @@ export const SuperAdminPage: React.FC = () => {
       '';
     if (!targetEmail.trim()) return;
 
-    if (isDemoMode || !isSupabaseConfigured || !supabase) {
+    if (isDemoMode || !isFirebaseConfigured || !auth) {
       addToast({
         type: 'info',
         title: 'Password Reset Triggered (Demo)',
@@ -256,16 +249,21 @@ export const SuperAdminPage: React.FC = () => {
       return;
     }
 
-    const { error } = await supabase.auth.resetPasswordForEmail(targetEmail.trim(), {
-      redirectTo: `${window.location.origin}/reset-password`,
-    });
-    if (error) {
-      addToast({ type: 'error', title: 'Reset Trigger Failed', description: error.message });
-    } else {
+    try {
+      await sendPasswordResetEmail(auth, targetEmail.trim(), {
+        url: `${window.location.origin}/reset-password`,
+        handleCodeInApp: false,
+      });
       addToast({
         type: 'success',
         title: 'Password Reset Email Sent',
         description: `Sent to ${targetEmail.trim()}.`,
+      });
+    } catch (err) {
+      addToast({
+        type: 'error',
+        title: 'Reset Trigger Failed',
+        description: err instanceof Error ? err.message : 'Could not send reset email.',
       });
     }
   };
@@ -293,12 +291,11 @@ export const SuperAdminPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-1.5 rounded-full bg-[#141619] px-3 py-1 text-[11px] font-semibold text-white mb-2">
             <Shield className="h-3 w-3 text-[#10B981]" />
-            Style Inn Super Admin
+            Style Inn Super Admin • styleinn-97062
           </div>
           <h1 className="font-heading text-2xl sm:text-3xl font-extrabold text-[#141619]">
             Client Academies & Provisioning
@@ -318,7 +315,6 @@ export const SuperAdminPage: React.FC = () => {
         </button>
       </div>
 
-      {/* Client Ready — Copy Login Details for WhatsApp Card */}
       {provisioned && (
         <div className="rounded-2xl border-2 border-[#0F766E] bg-white p-5 sm:p-6 shadow-editorial">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -390,7 +386,6 @@ export const SuperAdminPage: React.FC = () => {
         </div>
       )}
 
-      {/* Search Bar */}
       <div className="relative">
         <Search className="h-4 w-4 text-[#5B616A] absolute left-3.5 top-1/2 -translate-y-1/2" />
         <input
@@ -402,7 +397,6 @@ export const SuperAdminPage: React.FC = () => {
         />
       </div>
 
-      {/* Schools List */}
       <div className="rounded-2xl border border-[#E7E2DA] bg-white shadow-editorial overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-sm text-[#5B616A]">Loading client academies…</div>
@@ -485,7 +479,6 @@ export const SuperAdminPage: React.FC = () => {
         )}
       </div>
 
-      {/* Add New School / Academy Modal */}
       {modalOpen && (
         <div className="fixed inset-0 z-[80] flex items-center justify-center bg-[#141619]/50 backdrop-blur-xs p-4 overflow-y-auto">
           <div className="w-full max-w-lg rounded-2xl border border-[#E7E2DA] bg-white p-6 shadow-xl my-8">
@@ -495,7 +488,7 @@ export const SuperAdminPage: React.FC = () => {
                   Add New School / Academy
                 </h2>
                 <p className="text-xs text-[#5B616A]">
-                  Zero-logout provisioning — creates client auth & tenant record simultaneously.
+                  Zero-logout provisioning into StyleInn Database (styleinn-97062).
                 </p>
               </div>
               <button
@@ -574,7 +567,6 @@ export const SuperAdminPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Client Login Credentials Section */}
               <div className="rounded-xl border border-[#0F766E]/25 bg-[#0F766E]/5 p-4 space-y-3">
                 <p className="text-xs font-bold uppercase tracking-wider text-[#0F766E]">
                   Client Login Credentials

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
+import { deleteDoc, doc, setDoc } from 'firebase/firestore';
 import { offlineDb } from '../lib/offlineDb';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { db, isFirebaseConfigured } from '../lib/firebase';
 
 export function useOfflineSync(isDemoMode: boolean) {
   const [isOnline, setIsOnline] = useState<boolean>(
@@ -19,7 +20,7 @@ export function useOfflineSync(isDemoMode: boolean) {
   }, []);
 
   const syncNow = useCallback(async () => {
-    if (!navigator.onLine || isDemoMode || !isSupabaseConfigured || !supabase) {
+    if (!navigator.onLine || isDemoMode || !isFirebaseConfigured || !db) {
       await refreshQueueCount();
       return;
     }
@@ -28,21 +29,20 @@ export function useOfflineSync(isDemoMode: boolean) {
     try {
       const items = await offlineDb.sync_queue.orderBy('createdAt').toArray();
       for (const item of items) {
-        if (item.action === 'upsert' && item.payload) {
-          const { error } = await supabase
-            .from(item.table)
-            .upsert(item.payload, { onConflict: 'id' });
-          if (!error && item.id !== undefined) {
-            await offlineDb.sync_queue.delete(item.id);
+        try {
+          if (item.action === 'upsert' && item.payload) {
+            await setDoc(doc(db, item.table, item.recordId), item.payload, { merge: true });
+            if (item.id !== undefined) {
+              await offlineDb.sync_queue.delete(item.id);
+            }
+          } else if (item.action === 'delete') {
+            await deleteDoc(doc(db, item.table, item.recordId));
+            if (item.id !== undefined) {
+              await offlineDb.sync_queue.delete(item.id);
+            }
           }
-        } else if (item.action === 'delete') {
-          const { error } = await supabase
-            .from(item.table)
-            .delete()
-            .eq('id', item.recordId);
-          if (!error && item.id !== undefined) {
-            await offlineDb.sync_queue.delete(item.id);
-          }
+        } catch {
+          // Keep in queue for next retry
         }
       }
     } finally {

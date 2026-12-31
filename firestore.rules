@@ -1,0 +1,751 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model — Shared StyleInn Firebase Project (styleinn-97062)
+    // ===============================================================
+    //
+    // --- StyleInn Booking (Multi-Tenant Clinic & Salon) ---
+    //
+    // Collection: businesses
+    // Document ID: {businessId} (string, 1-128 chars)
+    // Fields:
+    //   - id: string (required, == businessId, 1-128 chars, immutable)
+    //   - owner_user_id: string | null (optional/nullable, 1-128 chars when string, immutable for owner)
+    //   - owner_email: string | null (optional/nullable, 0-160 chars when string, immutable for owner)
+    //   - slug: string (required, 1-100 chars, lowercase alphanumeric + hyphens)
+    //   - name: string (required, 1-120 chars)
+    //   - business_type: string (required, enum: 'clinic' | 'salon')
+    //   - phone: string (required, 7-25 chars)
+    //   - address: string (required, 1-300 chars)
+    //   - city: string | null (optional, 0-100 chars)
+    //   - owner_name: string | null (optional, 0-100 chars)
+    //   - logo_url: string | null (optional, valid http/https URL <= 500 chars, or empty/null)
+    //   - open_time: string (required, HH:MM 24h format)
+    //   - close_time: string (required, HH:MM 24h format)
+    //   - slot_interval_mins: number (required, 5..240)
+    //   - owner_pin: string (required, 4-12 chars)
+    //   - is_active: bool (required, immutable for owner)
+    //   - created_at: string (ISO 8601) | timestamp (required, immutable)
+    //
+    // Collection: staff_specialists
+    // Document ID: {specialistId} (string, 1-128 chars)
+    // Fields:
+    //   - id: string (optional, if present == specialistId, 1-128 chars)
+    //   - business_id: string (required, 1-128 chars, immutable)
+    //   - name: string (required, 1-120 chars)
+    //   - role_title: string (required, 0-120 chars)
+    //   - working_days: list<string> (required, max 7 items, subset of Mon..Sun)
+    //   - is_active: bool (required)
+    //
+    // Collection: services
+    // Document ID: {serviceId} (string, 1-128 chars)
+    // Fields:
+    //   - id: string (optional, if present == serviceId, 1-128 chars)
+    //   - business_id: string (required, 1-128 chars, immutable)
+    //   - name: string (required, 1-120 chars)
+    //   - duration_mins: number (required, 1..1440)
+    //   - fee_pkr: number (required, 0..10000000)
+    //   - is_active: bool (required)
+    //
+    // Collection: clients (CONTAINS PII — NO PUBLIC READ)
+    // Document ID: {clientId} (string, 1-128 chars)
+    // Fields:
+    //   - id: string (optional, if present == clientId, 1-128 chars)
+    //   - business_id: string (required, 1-128 chars, immutable)
+    //   - name: string (required, 1-120 chars)
+    //   - phone: string (required, 7-25 chars)
+    //   - notes: string (optional, 0-1000 chars)
+    //   - created_at: string (ISO 8601) | timestamp (required, immutable)
+    //
+    // Collection: appointments (NO client PII fields permitted on this doc)
+    // Document ID: {appointmentId} (string, 1-128 chars)
+    // Fields:
+    //   - id: string (optional, if present == appointmentId, 1-128 chars)
+    //   - business_id: string (required, 1-128 chars, immutable)
+    //   - client_id: string (required, 1-128 chars, immutable)
+    //   - specialist_id: string (required, 1-128 chars)
+    //   - service_id: string (required, 1-128 chars)
+    //   - token_number: string (required, 1-20 chars)
+    //   - appointment_date: string (required, YYYY-MM-DD)
+    //   - time_slot: string (required, 1-20 chars)
+    //   - fee_pkr: number (required, 0..10000000)
+    //   - paid_amount: number (required, 0..10000000)
+    //   - payment_method: string (required, enum: 'Cash' | 'Bank Transfer' | 'JazzCash' | 'EasyPaisa' | 'Unpaid')
+    //   - status: string (required, enum: 'booked' | 'checked_in' | 'completed' | 'cancelled' | 'no_show')
+    //   - source: string (required, enum: 'walk_in' | 'online_link', immutable)
+    //   - notes: string (optional, 0-1000 chars)
+    //   - created_at: string (ISO 8601) | timestamp (required, immutable)
+    //
+    // --- StyleInn Fees (Multi-Tenant School & Academy Fee Management) ---
+    //
+    // Collection: schools (CONTAINS PII & OWNER PIN — NO PUBLIC READ)
+    // Document ID: {schoolId} (string, 1-128 chars)
+    // Fields:
+    //   - id: string (required, == schoolId, 1-128 chars, immutable)
+    //   - owner_user_id: string (required, 1-128 chars, immutable for owner)
+    //   - owner_email: string | null (optional/nullable, 0-160 chars, immutable for owner)
+    //   - name: string (required, 1-150 chars)
+    //   - principal_name: string (required, 1-120 chars)
+    //   - phone: string (required, 5-30 chars)
+    //   - address: string (required, 0-300 chars)
+    //   - city: string | null (optional/nullable, 0-100 chars)
+    //   - logo_url: string | null (optional/nullable, empty or valid http/https URL <= 500 chars)
+    //   - bank_payment_note: string (required, 0-1000 chars)
+    //   - owner_pin: string (required, 4-12 chars)
+    //   - is_active: bool (required, immutable for owner)
+    //   - created_at: string (ISO 8601) | timestamp (required, immutable)
+    //
+    // Collection: classes (STRICTLY PRIVATE — OWNER & SUPER ADMIN ONLY)
+    // Document ID: {classId} (string, 1-128 chars)
+    // Fields:
+    //   - id: string (optional, if present == classId, 1-128 chars, immutable)
+    //   - school_id: string (required, 1-128 chars, immutable)
+    //   - name: string (required, 1-120 chars)
+    //   - default_monthly_fee: number (required, 0..10000000)
+    //   - created_at: string (ISO 8601) | timestamp (required, immutable)
+    //
+    // Collection: students (CONTAINS PII — OWNER & SUPER ADMIN ONLY)
+    // Document ID: {studentId} (string, 1-128 chars)
+    // Fields:
+    //   - id: string (optional, if present == studentId, 1-128 chars, immutable)
+    //   - school_id: string (required, 1-128 chars, immutable)
+    //   - class_id: string (required, 0-128 chars)
+    //   - roll_number: string (required, 1-40 chars)
+    //   - student_name: string (required, 1-120 chars)
+    //   - father_name: string (required, 0-120 chars)
+    //   - parent_whatsapp: string (required, 5-30 chars)
+    //   - monthly_fee: number (required, 0..10000000)
+    //   - discount_pkr: number (required, 0..10000000)
+    //   - admission_date: string (required, YYYY-MM-DD)
+    //   - status: string (required, enum: 'active' | 'left')
+    //   - created_at: string (ISO 8601) | timestamp (required, immutable)
+    //
+    // Collection: fee_vouchers (FINANCIAL RECORDS — OWNER & SUPER ADMIN ONLY)
+    // Document ID: {voucherId} (string, 1-128 chars)
+    // Fields:
+    //   - id: string (optional, if present == voucherId, 1-128 chars, immutable)
+    //   - school_id: string (required, 1-128 chars, immutable)
+    //   - student_id: string (required, 1-128 chars, immutable)
+    //   - voucher_number: string (required, 1-40 chars)
+    //   - billing_month: string (required, 1-40 chars)
+    //   - due_date: string (required, YYYY-MM-DD)
+    //   - tuition_fee: number (required, 0..10000000)
+    //   - extra_charges: number (required, 0..10000000)
+    //   - discount: number (required, 0..10000000)
+    //   - previous_arrears: number (required, 0..10000000)
+    //   - total_payable: number (required, 0..10000000)
+    //   - paid_amount: number (required, 0..10000000)
+    //   - payment_method: string (required, enum: 'Cash' | 'Bank Transfer' | 'JazzCash' | 'EasyPaisa' | 'Unpaid')
+    //   - paid_date: string | null (required, null or YYYY-MM-DD)
+    //   - status: string (required, enum: 'paid' | 'partial' | 'unpaid')
+    //   - created_at: string (ISO 8601) | timestamp (required, immutable)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() &&
+             request.auth.token.email == 'javedpak@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    // --- StyleInn Booking Helpers ---
+
+    function businessPath(businessId) {
+      return /databases/$(database)/documents/businesses/$(businessId);
+    }
+
+    function businessExists(businessId) {
+      return businessId is string &&
+             businessId.size() >= 1 &&
+             businessId.size() <= 128 &&
+             exists(businessPath(businessId));
+    }
+
+    function isBusinessActive(businessId) {
+      return businessExists(businessId) &&
+             get(businessPath(businessId)).data.is_active == true;
+    }
+
+    function isOwnerOfBusinessData(bizData) {
+      return isAuthenticated() && (
+        (('owner_user_id' in bizData) &&
+         bizData.owner_user_id is string &&
+         bizData.owner_user_id == request.auth.uid) ||
+        (('owner_email' in bizData) &&
+         bizData.owner_email is string &&
+         bizData.owner_email.size() > 0 &&
+         ('email' in request.auth.token) &&
+         request.auth.token.email != null &&
+         ('email_verified' in request.auth.token) &&
+         request.auth.token.email_verified == true &&
+         bizData.owner_email == request.auth.token.email)
+      );
+    }
+
+    function isBusinessOwner(businessId) {
+      return isAuthenticated() &&
+             businessExists(businessId) &&
+             isOwnerOfBusinessData(get(businessPath(businessId)).data);
+    }
+
+    function isBusinessDocOwner() {
+      return isOwnerOfBusinessData(resource.data);
+    }
+
+    // --- StyleInn Fees Helpers ---
+
+    function schoolPath(schoolId) {
+      return /databases/$(database)/documents/schools/$(schoolId);
+    }
+
+    function schoolExists(schoolId) {
+      return schoolId is string &&
+             schoolId.size() >= 1 &&
+             schoolId.size() <= 128 &&
+             exists(schoolPath(schoolId));
+    }
+
+    function isOwnerOfSchoolData(schoolData) {
+      return isAuthenticated() && (
+        (('owner_user_id' in schoolData) &&
+         schoolData.owner_user_id is string &&
+         schoolData.owner_user_id == request.auth.uid) ||
+        (('owner_email' in schoolData) &&
+         schoolData.owner_email is string &&
+         schoolData.owner_email.size() > 0 &&
+         ('email' in request.auth.token) &&
+         request.auth.token.email != null &&
+         ('email_verified' in request.auth.token) &&
+         request.auth.token.email_verified == true &&
+         schoolData.owner_email == request.auth.token.email)
+      );
+    }
+
+    function isSchoolOwner(schoolId) {
+      return isAuthenticated() &&
+             schoolExists(schoolId) &&
+             isOwnerOfSchoolData(get(schoolPath(schoolId)).data);
+    }
+
+    function isSchoolDocOwner() {
+      return isOwnerOfSchoolData(resource.data);
+    }
+
+    // --- Shared Validation Helpers ---
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function uidUnchanged() {
+      return !('owner_user_id' in request.resource.data) ||
+             request.resource.data.owner_user_id == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['owner_user_id']);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             isValidString(data[field], minLen, maxLen);
+    }
+
+    function isValidOptionalDocId(data, docId) {
+      return !('id' in data) ||
+             (isValidString(data.id, 1, 128) && data.id == docId);
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+             url.size() <= 500 &&
+             (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidOptionalLogoUrl(data) {
+      return !('logo_url' in data) ||
+             data.logo_url == null ||
+             data.logo_url == '' ||
+             isValidUrl(data.logo_url);
+    }
+
+    function isValidSlug(slug) {
+      return isValidString(slug, 1, 100) &&
+             slug.matches('^[a-z0-9]+(-[a-z0-9]+)*$');
+    }
+
+    function isValidTimeHHMM(val) {
+      return val is string &&
+             val.matches('^([01]\\d|2[0-3]):[0-5]\\d$');
+    }
+
+    function isValidDateYMD(val) {
+      return val is string &&
+             val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidNullableDateYMD(val) {
+      return val == null || isValidDateYMD(val);
+    }
+
+    function isValidCreatedAt(val) {
+      return val is timestamp ||
+             (val is string &&
+              val.size() >= 19 &&
+              val.size() <= 40 &&
+              val.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*Z?$'));
+    }
+
+    function isValidWorkingDays(days) {
+      return days is list &&
+             days.size() <= 7 &&
+             days.hasOnly(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
+    }
+
+    function isValidAmountPkr(val) {
+      return val is number && val >= 0 && val <= 10000000;
+    }
+
+    // ===============================================================
+    // Domain Validators — StyleInn Booking (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidBusiness(data, businessId) {
+      return hasOnlyAllowedFields([
+               'id', 'owner_user_id', 'owner_email', 'slug', 'name', 'business_type',
+               'phone', 'address', 'city', 'owner_name', 'logo_url',
+               'open_time', 'close_time', 'slot_interval_mins',
+               'owner_pin', 'is_active', 'created_at'
+             ]) &&
+             hasRequiredFields([
+               'id', 'slug', 'name', 'business_type', 'phone', 'address',
+               'open_time', 'close_time', 'slot_interval_mins',
+               'owner_pin', 'is_active', 'created_at'
+             ]) &&
+             isValidString(data.id, 1, 128) &&
+             data.id == businessId &&
+             isValidOptionalString(data, 'owner_user_id', 1, 128) &&
+             isValidOptionalString(data, 'owner_email', 0, 160) &&
+             isValidSlug(data.slug) &&
+             isValidString(data.name, 1, 120) &&
+             data.business_type in ['clinic', 'salon'] &&
+             isValidString(data.phone, 7, 25) &&
+             isValidString(data.address, 1, 300) &&
+             isValidOptionalString(data, 'city', 0, 100) &&
+             isValidOptionalString(data, 'owner_name', 0, 100) &&
+             isValidOptionalLogoUrl(data) &&
+             isValidTimeHHMM(data.open_time) &&
+             isValidTimeHHMM(data.close_time) &&
+             data.slot_interval_mins is number &&
+             data.slot_interval_mins >= 5 &&
+             data.slot_interval_mins <= 240 &&
+             isValidString(data.owner_pin, 4, 12) &&
+             data.is_active is bool &&
+             isValidCreatedAt(data.created_at);
+    }
+
+    function isValidSpecialist(data, specialistId) {
+      return hasOnlyAllowedFields([
+               'id', 'business_id', 'name', 'role_title', 'working_days', 'is_active'
+             ]) &&
+             hasRequiredFields([
+               'business_id', 'name', 'role_title', 'working_days', 'is_active'
+             ]) &&
+             isValidOptionalDocId(data, specialistId) &&
+             isValidString(data.business_id, 1, 128) &&
+             isValidString(data.name, 1, 120) &&
+             isValidString(data.role_title, 0, 120) &&
+             isValidWorkingDays(data.working_days) &&
+             data.is_active is bool;
+    }
+
+    function isValidService(data, serviceId) {
+      return hasOnlyAllowedFields([
+               'id', 'business_id', 'name', 'duration_mins', 'fee_pkr', 'is_active'
+             ]) &&
+             hasRequiredFields([
+               'business_id', 'name', 'duration_mins', 'fee_pkr', 'is_active'
+             ]) &&
+             isValidOptionalDocId(data, serviceId) &&
+             isValidString(data.business_id, 1, 128) &&
+             isValidString(data.name, 1, 120) &&
+             data.duration_mins is number &&
+             data.duration_mins >= 1 &&
+             data.duration_mins <= 1440 &&
+             isValidAmountPkr(data.fee_pkr) &&
+             data.is_active is bool;
+    }
+
+    function isValidClient(data, clientId) {
+      return hasOnlyAllowedFields([
+               'id', 'business_id', 'name', 'phone', 'notes', 'created_at'
+             ]) &&
+             hasRequiredFields([
+               'business_id', 'name', 'phone', 'created_at'
+             ]) &&
+             isValidOptionalDocId(data, clientId) &&
+             isValidString(data.business_id, 1, 128) &&
+             isValidString(data.name, 1, 120) &&
+             isValidString(data.phone, 7, 25) &&
+             isValidOptionalString(data, 'notes', 0, 1000) &&
+             isValidCreatedAt(data.created_at);
+    }
+
+    function isValidAppointment(data, appointmentId) {
+      return hasOnlyAllowedFields([
+               'id', 'business_id', 'client_id', 'specialist_id', 'service_id',
+               'token_number', 'appointment_date', 'time_slot', 'fee_pkr',
+               'paid_amount', 'payment_method', 'status', 'source',
+               'notes', 'created_at'
+             ]) &&
+             hasRequiredFields([
+               'business_id', 'client_id', 'specialist_id', 'service_id',
+               'token_number', 'appointment_date', 'time_slot', 'fee_pkr',
+               'paid_amount', 'payment_method', 'status', 'source', 'created_at'
+             ]) &&
+             isValidOptionalDocId(data, appointmentId) &&
+             isValidString(data.business_id, 1, 128) &&
+             isValidString(data.client_id, 1, 128) &&
+             isValidString(data.specialist_id, 1, 128) &&
+             isValidString(data.service_id, 1, 128) &&
+             isValidString(data.token_number, 1, 20) &&
+             isValidDateYMD(data.appointment_date) &&
+             isValidString(data.time_slot, 1, 20) &&
+             isValidAmountPkr(data.fee_pkr) &&
+             isValidAmountPkr(data.paid_amount) &&
+             data.payment_method in ['Cash', 'Bank Transfer', 'JazzCash', 'EasyPaisa', 'Unpaid'] &&
+             data.status in ['booked', 'checked_in', 'completed', 'cancelled', 'no_show'] &&
+             data.source in ['walk_in', 'online_link'] &&
+             isValidOptionalString(data, 'notes', 0, 1000) &&
+             isValidCreatedAt(data.created_at);
+    }
+
+    // ===============================================================
+    // Domain Validators — StyleInn Fees (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidSchool(data, schoolId) {
+      return hasOnlyAllowedFields([
+               'id', 'owner_user_id', 'owner_email', 'name', 'principal_name',
+               'phone', 'address', 'city', 'logo_url', 'bank_payment_note',
+               'owner_pin', 'is_active', 'created_at'
+             ]) &&
+             hasRequiredFields([
+               'id', 'owner_user_id', 'name', 'principal_name', 'phone',
+               'address', 'bank_payment_note', 'owner_pin', 'is_active', 'created_at'
+             ]) &&
+             isValidString(data.id, 1, 128) &&
+             data.id == schoolId &&
+             isValidString(data.owner_user_id, 1, 128) &&
+             isValidOptionalString(data, 'owner_email', 0, 160) &&
+             isValidString(data.name, 1, 150) &&
+             isValidString(data.principal_name, 1, 120) &&
+             isValidString(data.phone, 5, 30) &&
+             isValidString(data.address, 0, 300) &&
+             isValidOptionalString(data, 'city', 0, 100) &&
+             isValidOptionalLogoUrl(data) &&
+             isValidString(data.bank_payment_note, 0, 1000) &&
+             isValidString(data.owner_pin, 4, 12) &&
+             data.is_active is bool &&
+             isValidCreatedAt(data.created_at);
+    }
+
+    function isValidClass(data, classId) {
+      return hasOnlyAllowedFields([
+               'id', 'school_id', 'name', 'default_monthly_fee', 'created_at'
+             ]) &&
+             hasRequiredFields([
+               'school_id', 'name', 'default_monthly_fee', 'created_at'
+             ]) &&
+             isValidOptionalDocId(data, classId) &&
+             isValidString(data.school_id, 1, 128) &&
+             isValidString(data.name, 1, 120) &&
+             isValidAmountPkr(data.default_monthly_fee) &&
+             isValidCreatedAt(data.created_at);
+    }
+
+    function isValidStudent(data, studentId) {
+      return hasOnlyAllowedFields([
+               'id', 'school_id', 'class_id', 'roll_number', 'student_name',
+               'father_name', 'parent_whatsapp', 'monthly_fee', 'discount_pkr',
+               'admission_date', 'status', 'created_at'
+             ]) &&
+             hasRequiredFields([
+               'school_id', 'class_id', 'roll_number', 'student_name',
+               'father_name', 'parent_whatsapp', 'monthly_fee', 'discount_pkr',
+               'admission_date', 'status', 'created_at'
+             ]) &&
+             isValidOptionalDocId(data, studentId) &&
+             isValidString(data.school_id, 1, 128) &&
+             isValidString(data.class_id, 0, 128) &&
+             isValidString(data.roll_number, 1, 40) &&
+             isValidString(data.student_name, 1, 120) &&
+             isValidString(data.father_name, 0, 120) &&
+             isValidString(data.parent_whatsapp, 5, 30) &&
+             isValidAmountPkr(data.monthly_fee) &&
+             isValidAmountPkr(data.discount_pkr) &&
+             isValidDateYMD(data.admission_date) &&
+             data.status in ['active', 'left'] &&
+             isValidCreatedAt(data.created_at);
+    }
+
+    function isValidFeeVoucher(data, voucherId) {
+      return hasOnlyAllowedFields([
+               'id', 'school_id', 'student_id', 'voucher_number', 'billing_month',
+               'due_date', 'tuition_fee', 'extra_charges', 'discount',
+               'previous_arrears', 'total_payable', 'paid_amount',
+               'payment_method', 'paid_date', 'status', 'created_at'
+             ]) &&
+             hasRequiredFields([
+               'school_id', 'student_id', 'voucher_number', 'billing_month',
+               'due_date', 'tuition_fee', 'extra_charges', 'discount',
+               'previous_arrears', 'total_payable', 'paid_amount',
+               'payment_method', 'paid_date', 'status', 'created_at'
+             ]) &&
+             isValidOptionalDocId(data, voucherId) &&
+             isValidString(data.school_id, 1, 128) &&
+             isValidString(data.student_id, 1, 128) &&
+             isValidString(data.voucher_number, 1, 40) &&
+             isValidString(data.billing_month, 1, 40) &&
+             isValidDateYMD(data.due_date) &&
+             isValidAmountPkr(data.tuition_fee) &&
+             isValidAmountPkr(data.extra_charges) &&
+             isValidAmountPkr(data.discount) &&
+             isValidAmountPkr(data.previous_arrears) &&
+             isValidAmountPkr(data.total_payable) &&
+             isValidAmountPkr(data.paid_amount) &&
+             data.payment_method in ['Cash', 'Bank Transfer', 'JazzCash', 'EasyPaisa', 'Unpaid'] &&
+             isValidNullableDateYMD(data.paid_date) &&
+             data.status in ['paid', 'partial', 'unpaid'] &&
+             isValidCreatedAt(data.created_at);
+    }
+
+    // ===============================================================
+    // Collection Rules — StyleInn Booking (Preserved Intact)
+    // ===============================================================
+
+    // 1. Businesses (Multi-Tenant Root Documents)
+    match /businesses/{businessId} {
+      // Public read ONLY when active; owners and Super Admin can always read.
+      allow read: if resource.data.is_active == true ||
+                     isBusinessDocOwner() ||
+                     isSuperAdmin();
+
+      // Super Admin or authenticated user creating their own business.
+      allow create: if isValidBusiness(request.resource.data, businessId) &&
+                       (
+                         isSuperAdmin() ||
+                         (isAuthenticated() &&
+                          request.resource.data.owner_user_id == request.auth.uid &&
+                          uidUnchanged())
+                       );
+
+      // Owner can update settings but CANNOT escalate is_active, owner_user_id, or owner_email.
+      // Super Admin has full update privileges.
+      allow update: if isValidBusiness(request.resource.data, businessId) &&
+                       areImmutableFieldsUnchanged(['id', 'created_at']) &&
+                       (
+                         isSuperAdmin() ||
+                         (isBusinessDocOwner() &&
+                          uidNotModified() &&
+                          areImmutableFieldsUnchanged(['owner_user_id', 'owner_email', 'is_active']))
+                       );
+
+      // Only Super Admin can delete a tenant business.
+      allow delete: if isSuperAdmin();
+    }
+
+    // 2. Staff / Specialists
+    match /staff_specialists/{specialistId} {
+      allow read: if (resource.data.is_active == true &&
+                      isBusinessActive(resource.data.business_id)) ||
+                     isBusinessOwner(resource.data.business_id) ||
+                     isSuperAdmin();
+
+      allow create: if isValidSpecialist(request.resource.data, specialistId) &&
+                       businessExists(request.resource.data.business_id) &&
+                       (isBusinessOwner(request.resource.data.business_id) || isSuperAdmin());
+
+      allow update: if isValidSpecialist(request.resource.data, specialistId) &&
+                       areImmutableFieldsUnchanged(['id', 'business_id']) &&
+                       (isBusinessOwner(resource.data.business_id) || isSuperAdmin());
+
+      allow delete: if isBusinessOwner(resource.data.business_id) || isSuperAdmin();
+    }
+
+    // 3. Services
+    match /services/{serviceId} {
+      allow read: if (resource.data.is_active == true &&
+                      isBusinessActive(resource.data.business_id)) ||
+                     isBusinessOwner(resource.data.business_id) ||
+                     isSuperAdmin();
+
+      allow create: if isValidService(request.resource.data, serviceId) &&
+                       businessExists(request.resource.data.business_id) &&
+                       (isBusinessOwner(request.resource.data.business_id) || isSuperAdmin());
+
+      allow update: if isValidService(request.resource.data, serviceId) &&
+                       areImmutableFieldsUnchanged(['id', 'business_id']) &&
+                       (isBusinessOwner(resource.data.business_id) || isSuperAdmin());
+
+      allow delete: if isBusinessOwner(resource.data.business_id) || isSuperAdmin();
+    }
+
+    // 4. Clients (Strictly Private PII — No Public Read)
+    match /clients/{clientId} {
+      allow read: if isBusinessOwner(resource.data.business_id) || isSuperAdmin();
+
+      // Public online self-booking create allowed ONLY for active businesses.
+      // Business owners and Super Admin can also create clients directly.
+      allow create: if isValidClient(request.resource.data, clientId) &&
+                       (
+                         isBusinessActive(request.resource.data.business_id) ||
+                         (businessExists(request.resource.data.business_id) &&
+                          (isBusinessOwner(request.resource.data.business_id) || isSuperAdmin()))
+                       );
+
+      allow update: if isValidClient(request.resource.data, clientId) &&
+                       areImmutableFieldsUnchanged(['id', 'business_id', 'created_at']) &&
+                       (isBusinessOwner(resource.data.business_id) || isSuperAdmin());
+
+      allow delete: if isBusinessOwner(resource.data.business_id) || isSuperAdmin();
+    }
+
+    // 5. Appointments
+    match /appointments/{appointmentId} {
+      // Public read allowed for active businesses (to check booked slots on /book/:slug),
+      // or by the business owner / Super Admin. Client PII is excluded from this schema.
+      allow read: if isBusinessActive(resource.data.business_id) ||
+                     isBusinessOwner(resource.data.business_id) ||
+                     isSuperAdmin();
+
+      // Public create allowed ONLY for active businesses via online_link with
+      // status='booked', paid_amount=0, and payment_method='Unpaid'.
+      // Business owners and Super Admin can create walk-in or online appointments.
+      allow create: if isValidAppointment(request.resource.data, appointmentId) &&
+                       (
+                         (isBusinessActive(request.resource.data.business_id) &&
+                          request.resource.data.source == 'online_link' &&
+                          request.resource.data.status == 'booked' &&
+                          request.resource.data.paid_amount == 0 &&
+                          request.resource.data.payment_method == 'Unpaid') ||
+                         (businessExists(request.resource.data.business_id) &&
+                          (isBusinessOwner(request.resource.data.business_id) || isSuperAdmin()))
+                       );
+
+      allow update: if isValidAppointment(request.resource.data, appointmentId) &&
+                       areImmutableFieldsUnchanged(['id', 'business_id', 'client_id', 'source', 'created_at']) &&
+                       (isBusinessOwner(resource.data.business_id) || isSuperAdmin());
+
+      allow delete: if isBusinessOwner(resource.data.business_id) || isSuperAdmin();
+    }
+
+    // ===============================================================
+    // Collection Rules — StyleInn Fees (Strict Multi-Tenant Isolation)
+    // ===============================================================
+
+    // 6. Schools (Multi-Tenant Root Documents — Strictly Private)
+    match /schools/{schoolId} {
+      allow read: if isSchoolDocOwner() || isSuperAdmin();
+
+      // Super Admin or authenticated user creating their own school.
+      allow create: if isValidSchool(request.resource.data, schoolId) &&
+                       (
+                         isSuperAdmin() ||
+                         (isAuthenticated() &&
+                          request.resource.data.owner_user_id == request.auth.uid &&
+                          uidUnchanged())
+                       );
+
+      // Owner can update school settings but CANNOT modify id, created_at,
+      // owner_user_id, owner_email, or is_active. Super Admin has full update privileges.
+      allow update: if isValidSchool(request.resource.data, schoolId) &&
+                       areImmutableFieldsUnchanged(['id', 'created_at']) &&
+                       (
+                         isSuperAdmin() ||
+                         (isSchoolDocOwner() &&
+                          uidNotModified() &&
+                          areImmutableFieldsUnchanged(['owner_user_id', 'owner_email', 'is_active']))
+                       );
+
+      // Only Super Admin can delete a tenant school.
+      allow delete: if isSuperAdmin();
+    }
+
+    // 7. Classes (Strictly Private — Owner of school_id & Super Admin Only)
+    match /classes/{classId} {
+      allow read: if isSchoolOwner(resource.data.school_id) || isSuperAdmin();
+
+      allow create: if isValidClass(request.resource.data, classId) &&
+                       schoolExists(request.resource.data.school_id) &&
+                       (isSchoolOwner(request.resource.data.school_id) || isSuperAdmin());
+
+      allow update: if isValidClass(request.resource.data, classId) &&
+                       areImmutableFieldsUnchanged(['id', 'school_id', 'created_at']) &&
+                       (isSchoolOwner(resource.data.school_id) || isSuperAdmin());
+
+      allow delete: if isSchoolOwner(resource.data.school_id) || isSuperAdmin();
+    }
+
+    // 8. Students (Strictly Private PII — Owner of school_id & Super Admin Only)
+    match /students/{studentId} {
+      allow read: if isSchoolOwner(resource.data.school_id) || isSuperAdmin();
+
+      allow create: if isValidStudent(request.resource.data, studentId) &&
+                       schoolExists(request.resource.data.school_id) &&
+                       (isSchoolOwner(request.resource.data.school_id) || isSuperAdmin());
+
+      allow update: if isValidStudent(request.resource.data, studentId) &&
+                       areImmutableFieldsUnchanged(['id', 'school_id', 'created_at']) &&
+                       (isSchoolOwner(resource.data.school_id) || isSuperAdmin());
+
+      allow delete: if isSchoolOwner(resource.data.school_id) || isSuperAdmin();
+    }
+
+    // 9. Fee Vouchers (Strictly Private Financial Records — Owner of school_id & Super Admin Only)
+    match /fee_vouchers/{voucherId} {
+      allow read: if isSchoolOwner(resource.data.school_id) || isSuperAdmin();
+
+      allow create: if isValidFeeVoucher(request.resource.data, voucherId) &&
+                       schoolExists(request.resource.data.school_id) &&
+                       (isSchoolOwner(request.resource.data.school_id) || isSuperAdmin());
+
+      allow update: if isValidFeeVoucher(request.resource.data, voucherId) &&
+                       areImmutableFieldsUnchanged(['id', 'school_id', 'student_id', 'created_at']) &&
+                       (isSchoolOwner(resource.data.school_id) || isSuperAdmin());
+
+      allow delete: if isSchoolOwner(resource.data.school_id) || isSuperAdmin();
+    }
+
+    // ===============================================================
+    // Default Deny All Other Paths
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

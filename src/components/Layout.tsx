@@ -20,7 +20,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { usePwaInstall } from '../hooks/usePwaInstall';
 import { buildWhatsAppUrl } from '../lib/format';
-import { SALES_WHATSAPP } from '../lib/supabase';
+import { SALES_WHATSAPP } from '../lib/firebase';
 import { PinLockModal } from './PinLockModal';
 import { useToast } from '../context/ToastContext';
 
