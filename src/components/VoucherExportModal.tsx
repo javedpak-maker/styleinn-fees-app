@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   AlertCircle,
+  Share2,
 } from 'lucide-react';
 import type { FeeVoucher, School, Student } from '../types';
 import {
@@ -17,7 +18,11 @@ import {
   formatShortDate,
   getVoucherPending,
 } from '../lib/format';
-import { downloadElementAsPng, downloadOfficialVoucherPDF } from '../lib/exporters';
+import {
+  downloadElementAsPng,
+  downloadOfficialVoucherPDF,
+  shareElementAsPng,
+} from '../lib/exporters';
 import { useToast } from '../context/ToastContext';
 
 interface VoucherExportModalProps {
@@ -41,6 +46,7 @@ export const VoucherExportModal: React.FC<VoucherExportModalProps> = ({
   const [tab, setTab] = useState<ExportTab>('whatsapp');
   const [dualCopy, setDualCopy] = useState(true);
   const [downloadingPng, setDownloadingPng] = useState(false);
+  const [sharingPng, setSharingPng] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
 
   const pending = getVoucherPending(voucher);
@@ -62,6 +68,44 @@ export const VoucherExportModal: React.FC<VoucherExportModalProps> = ({
       addToast({ type: 'error', title: 'Could not generate PNG image.' });
     } finally {
       setDownloadingPng(false);
+    }
+  };
+
+  const handleDirectSharePng = async () => {
+    if (!cardRef.current) return;
+    setSharingPng(true);
+    try {
+      const result = await shareElementAsPng({
+        element: cardRef.current,
+        filename: `${voucher.voucher_number}-${student.student_name.replace(/\s+/g, '_')}-FeeCard.png`,
+        title: `${school.name} — Fee Voucher (${voucher.billing_month})`,
+        text: parentWhatsAppMessage,
+        fallbackWhatsAppUrl: buildWhatsAppUrl(student.parent_whatsapp, parentWhatsAppMessage),
+      });
+
+      if (result === 'native_share') {
+        addToast({
+          type: 'success',
+          title: 'PNG Fee Card Shared!',
+          description: 'Sent directly via your device share sheet.',
+        });
+      } else if (result === 'clipboard_and_whatsapp') {
+        addToast({
+          type: 'success',
+          title: 'PNG Copied & WhatsApp Opened!',
+          description: 'Just press Ctrl+V in the WhatsApp chat to paste & send the PNG card directly.',
+        });
+      } else if (result === 'download_and_whatsapp') {
+        addToast({
+          type: 'info',
+          title: 'PNG Downloaded & WhatsApp Opened',
+          description: 'Attach the downloaded PNG file in the opened WhatsApp chat.',
+        });
+      }
+    } catch {
+      addToast({ type: 'error', title: 'Could not share PNG card.' });
+    } finally {
+      setSharingPng(false);
     }
   };
 
@@ -303,21 +347,30 @@ export const VoucherExportModal: React.FC<VoucherExportModalProps> = ({
               <div className="no-print flex flex-wrap items-center justify-center gap-2.5 w-full">
                 <button
                   type="button"
+                  onClick={() => void handleDirectSharePng()}
+                  disabled={sharingPng || downloadingPng}
+                  className="min-h-[46px] inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-5 text-sm font-bold text-white hover:bg-[#0D665F] shadow-sm disabled:opacity-60"
+                >
+                  <Share2 className="h-4 w-4" />
+                  {sharingPng ? 'Preparing PNG…' : 'Direct Share PNG on WhatsApp'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => void handleDownloadPng()}
-                  disabled={downloadingPng}
-                  className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#141619] px-4 text-sm font-semibold text-white hover:bg-[#272B30] disabled:opacity-60"
+                  disabled={downloadingPng || sharingPng}
+                  className="min-h-[46px] inline-flex items-center gap-2 rounded-xl bg-[#141619] px-4 text-sm font-semibold text-white hover:bg-[#272B30] disabled:opacity-60"
                 >
                   <Download className="h-4 w-4" />
-                  {downloadingPng ? 'Rendering HD PNG…' : 'Download HD PNG (400px)'}
+                  {downloadingPng ? 'Saving…' : 'Download PNG'}
                 </button>
                 <a
                   href={buildWhatsAppUrl(student.parent_whatsapp, parentWhatsAppMessage)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-[#0F766E] px-4 text-sm font-semibold text-white hover:bg-[#0D665F]"
+                  className="min-h-[46px] inline-flex items-center gap-2 rounded-xl border border-[#0F766E]/30 bg-white px-4 text-sm font-semibold text-[#0F766E] hover:bg-[#0F766E]/5"
                 >
                   <MessageCircle className="h-4 w-4" />
-                  Send on Parent WhatsApp
+                  Text Only
                 </a>
               </div>
             </div>

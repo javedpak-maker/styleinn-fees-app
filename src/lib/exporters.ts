@@ -10,23 +10,105 @@ import {
   getVoucherPending,
 } from './format';
 
-export async function downloadElementAsPng(
-  element: HTMLElement,
-  filename: string
-): Promise<void> {
+export async function renderElementToPngBlob(element: HTMLElement): Promise<Blob> {
   const canvas = await html2canvas(element, {
     scale: 2.5,
     backgroundColor: '#FFFFFF',
     useCORS: true,
     logging: false,
   });
-  const url = canvas.toDataURL('image/png', 1.0);
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error('Failed to generate PNG blob'));
+      },
+      'image/png',
+      1.0
+    );
+  });
+}
+
+export async function downloadElementAsPng(
+  element: HTMLElement,
+  filename: string
+): Promise<void> {
+  const blob = await renderElementToPngBlob(element);
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = filename.endsWith('.png') ? filename : `${filename}.png`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export async function shareElementAsPng(params: {
+  element: HTMLElement;
+  filename: string;
+  title: string;
+  text: string;
+  fallbackWhatsAppUrl?: string;
+}): Promise<'native_share' | 'clipboard_and_whatsapp' | 'download_and_whatsapp' | 'cancelled'> {
+  const safeName = params.filename.endsWith('.png') ? params.filename : `${params.filename}.png`;
+  const blob = await renderElementToPngBlob(params.element);
+  const file = new File([blob], safeName, { type: 'image/png' });
+
+  // 1. Native Web Share API with PNG File (Android, iOS, PWA, modern Windows/macOS)
+  const nav = navigator as Navigator & {
+    canShare?: (data?: ShareData) => boolean;
+    share?: (data?: ShareData) => Promise<void>;
+  };
+
+  if (typeof nav.share === 'function' && typeof nav.canShare === 'function') {
+    try {
+      if (nav.canShare({ files: [file] })) {
+        await nav.share({
+          files: [file],
+          title: params.title,
+          text: params.text,
+        });
+        return 'native_share';
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return 'cancelled';
+      }
+      // Fall through to clipboard/download fallback
+    }
+  }
+
+  // 2. Desktop Fallback: Copy PNG to clipboard + download + open parent's WhatsApp chat
+  let copiedToClipboard = false;
+  try {
+    if (
+      typeof ClipboardItem !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.write === 'function'
+    ) {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      copiedToClipboard = true;
+    }
+  } catch {
+    copiedToClipboard = false;
+  }
+
+  // Always save a local copy on fallback so user can attach or paste immediately
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = safeName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+
+  if (params.fallbackWhatsAppUrl) {
+    window.open(params.fallbackWhatsAppUrl, '_blank', 'noopener,noreferrer');
+  }
+
+  return copiedToClipboard ? 'clipboard_and_whatsapp' : 'download_and_whatsapp';
 }
 
 export function downloadCSV(
